@@ -1,2 +1,8 @@
 streamlit>=1.32.0
 pandas>=2.0.0
+numpy
+scikit-learn==1.7.2
+xgboost==2.1.4
+shap==0.51.0
+joblib==1.5.3
+matplotlib
