@@ -1,5 +1,10 @@
 import streamlit as st
 import pandas as pd
+import numpy as np
+import joblib
+import xgboost as xgb
+import shap
+import matplotlib.pyplot as plt
 from datetime import datetime
 
 st.set_page_config(
@@ -9,10 +14,21 @@ st.set_page_config(
 )
 
 # -----------------------------
-# Simple prototype dashboard
-# No ML backend is connected yet.
-# Later, the XGBoost/scaler/SHAP backend can be connected in the analyse_alert() function.
+# 1. Load Backend ML Artifacts
 # -----------------------------
+@st.cache_resource
+def load_ml_artifacts():
+    try:
+        model = joblib.load('xgboost_quantum_sec.pkl')
+        scaler = joblib.load('scaler_quantum_sec.pkl')
+        features = joblib.load('features_quantum_sec.pkl')
+        explainer = shap.TreeExplainer(model)
+        return model, scaler, features, explainer
+    except Exception as e:
+        st.error(f"Error loading models: {e}. Make sure the .pkl files are in the same folder.")
+        return None, None, None, None
+
+model, scaler, feature_names, explainer = load_ml_artifacts()
 
 RISK_COLOURS = {
     "Low": "#2ecc71",
@@ -35,46 +51,18 @@ DEFAULT_ALERTS = [
         "reason": "Large outbound data transfer from an internal host to an external destination.",
         "top_reason": "High destination bytes",
         "analyst_decision": "Not reviewed",
-    },
-    {
-        "id": 2,
-        "time": "09:25",
-        "title": "Repeated failed login attempts",
-        "source_ip": "172.16.8.20",
-        "destination_ip": "10.0.0.5",
-        "attack_type": "Possible Brute Force",
-        "risk": "Medium",
-        "confidence": 67,
-        "status": "Open",
-        "reason": "Several failed authentication attempts were detected within a short time window.",
-        "top_reason": "Failed login count",
-        "analyst_decision": "Not reviewed",
-    },
-    {
-        "id": 3,
-        "time": "09:41",
-        "title": "Normal web browsing pattern",
-        "source_ip": "10.0.2.42",
-        "destination_ip": "151.101.1.69",
-        "attack_type": "Normal / Benign",
-        "risk": "Low",
-        "confidence": 22,
-        "status": "Closed",
-        "reason": "Traffic pattern looks consistent with normal web browsing behaviour.",
-        "top_reason": "Normal HTTP service pattern",
-        "analyst_decision": "Dismiss",
-    },
+        "shap_values": None
+    }
 ]
 
 if "alerts" not in st.session_state:
     st.session_state.alerts = DEFAULT_ALERTS.copy()
 
 if "next_id" not in st.session_state:
-    st.session_state.next_id = 4
+    st.session_state.next_id = 2
 
 if "selected_alert_id" not in st.session_state:
     st.session_state.selected_alert_id = 1
-
 
 def get_risk_from_confidence(confidence: int) -> str:
     if confidence >= 85:
@@ -85,12 +73,10 @@ def get_risk_from_confidence(confidence: int) -> str:
         return "Medium"
     return "Low"
 
-
 def make_alert_dataframe() -> pd.DataFrame:
     return pd.DataFrame(st.session_state.alerts)
 
-
-def add_alert(title, source_ip, destination_ip, attack_type, confidence, reason, top_reason):
+def add_alert(title, source_ip, destination_ip, attack_type, confidence, reason, top_reason, shap_vals=None):
     risk = get_risk_from_confidence(confidence)
     st.session_state.alerts.insert(0, {
         "id": st.session_state.next_id,
@@ -105,10 +91,10 @@ def add_alert(title, source_ip, destination_ip, attack_type, confidence, reason,
         "reason": reason,
         "top_reason": top_reason,
         "analyst_decision": "Not reviewed",
+        "shap_values": shap_vals
     })
     st.session_state.selected_alert_id = st.session_state.next_id
     st.session_state.next_id += 1
-
 
 def update_decision(alert_id, decision):
     for alert in st.session_state.alerts:
@@ -122,76 +108,37 @@ def update_decision(alert_id, decision):
                 alert["status"] = "Monitoring"
             break
 
-
 st.markdown(
     """
     <style>
-    .main-title {
-        font-size: 34px;
-        font-weight: 800;
-        margin-bottom: 0px;
-    }
-    .sub-title {
-        color: #6b7280;
-        font-size: 16px;
-        margin-top: 0px;
-    }
-    .small-note {
-        color: #6b7280;
-        font-size: 14px;
-    }
-    .risk-pill {
-        padding: 4px 10px;
-        border-radius: 999px;
-        font-size: 13px;
-        font-weight: 700;
-        color: white;
-    }
-    .simple-card {
-        padding: 18px;
-        border: 1px solid #e5e7eb;
-        border-radius: 14px;
-        background: white;
-        box-shadow: 0 1px 2px rgba(0,0,0,0.05);
-    }
+    .main-title { font-size: 34px; font-weight: 800; margin-bottom: 0px; }
+    .sub-title { color: #6b7280; font-size: 16px; margin-top: 0px; }
+    .risk-pill { padding: 4px 10px; border-radius: 999px; font-size: 13px; font-weight: 700; color: white; }
     </style>
     """,
     unsafe_allow_html=True,
 )
 
 st.markdown('<p class="main-title">Project 35 - XAI </p>', unsafe_allow_html=True)
-st.markdown(
-    '<p class="sub-title">Early interactive prototype for explainable and trust-aware cybersecurity decision support.</p>',
-    unsafe_allow_html=True,
-)
+st.markdown('<p class="sub-title">Interactive prototype for explainable and trust-aware cybersecurity decision support.</p>', unsafe_allow_html=True)
 
 with st.sidebar:
     st.header("Project Details")
     st.write("Explainable AI & Trust-Aware Visualization System")
     st.divider()
-    st.caption("Prototype status")
-    st.success("Frontend demo only")
-    st.caption("Backend model")
-    st.warning("Not connected yet")
-    st.divider()
-    if st.button("Reset demo alerts"):
-        st.session_state.alerts = DEFAULT_ALERTS.copy()
-        st.session_state.next_id = 4
-        st.session_state.selected_alert_id = 1
-        st.rerun()
+    st.caption("Backend Status")
+    if model is not None:
+        st.success("XGBoost & SHAP Connected")
+    else:
+        st.error("Model Missing")
 
-page = st.radio(
-    "Choose page",
-    ["Dashboard", "Add Alert", "Explain Alert", "Trust & Review", "About Prototype"],
-    horizontal=True,
-)
+page = st.radio("Choose page", ["Dashboard", "Live Threat Analysis", "Explain Alert", "Trust & Review"], horizontal=True)
 
 alerts_df = make_alert_dataframe()
 
 if page == "Dashboard":
     st.subheader("SOC Overview")
-    st.write("This page gives a simple overview of the current alerts.")
-
+    
     total_alerts = len(alerts_df)
     open_alerts = len(alerts_df[alerts_df["status"].isin(["Open", "Needs Review", "Monitoring"])])
     high_alerts = len(alerts_df[alerts_df["risk"].isin(["High", "Critical"])])
@@ -202,7 +149,6 @@ if page == "Dashboard":
     col2.metric("Open / review", open_alerts)
     col3.metric("High risk", high_alerts)
     col4.metric("Average confidence", f"{avg_confidence}%")
-
     st.divider()
 
     col_a, col_b = st.columns([1.2, 1])
@@ -216,76 +162,58 @@ if page == "Dashboard":
         risk_counts = alerts_df["risk"].value_counts().reindex(["Low", "Medium", "High", "Critical"], fill_value=0)
         st.bar_chart(risk_counts)
 
-    st.markdown("### Quick interpretation")
-    if high_alerts > 0:
-        st.info("This is where the the explenation will be added.")
-    else:
-        st.success("There are no high-risk alerts in the current demo list.")
-
-elif page == "Add Alert":
-    st.subheader("Add a New Demo Alert")
-    st.write("This page lets the team manually create example alerts. Later, these inputs can be replaced with the real backend model and dataset features.")
+elif page == "Live Threat Analysis":
+    st.subheader("Live Threat Interception (XGBoost + SHAP)")
+    st.write("Input core network parameters to generate a live model prediction.")
 
     with st.form("add_alert_form"):
         col1, col2 = st.columns(2)
         with col1:
-            title = st.text_input("Alert title", value="Suspicious network activity")
+            title = st.text_input("Alert title", value="Live Model Inference")
             source_ip = st.text_input("Source IP", value="10.0.2.18")
             destination_ip = st.text_input("Destination IP", value="203.0.113.77")
-            attack_type = st.selectbox(
-                "Possible attack type",
-                [
-                    "Normal / Benign",
-                    "Possible Port Scan",
-                    "Possible Brute Force",
-                    "Possible Data Exfiltration",
-                    "Possible Malware Activity",
-                    "Possible DoS / Flooding",
-                    "Other Suspicious Activity",
-                ],
-            )
+            
         with col2:
-            confidence = st.slider("Demo threat confidence", 0, 100, 72)
-            top_reason = st.selectbox(
-                "Main reason shown to analyst",
-                [
-                    "High connection rate",
-                    "High destination bytes",
-                    "Failed login count",
-                    "Unusual service or port",
-                    "Short repeated connections",
-                    "Abnormal packet pattern",
-                    "Normal HTTP service pattern",
-                ],
-            )
-            reason = st.text_area(
-                "Simple explanation",
-                value="The traffic pattern is different from normal behaviour and should be reviewed by an analyst.",
-                height=110,
-            )
+            st.markdown("**Top Network Features (UNSW-NB15)**")
+            sttl = st.number_input("Source TTL (sttl)", value=254)
+            ct_state_ttl = st.number_input("State TTL (ct_state_ttl)", value=2)
+            sbytes = st.number_input("Source Bytes (sbytes)", value=12450)
+            sload = st.number_input("Source Load (sload)", value=130000.0)
 
-        submitted = st.form_submit_button("Add alert to dashboard")
-        if submitted:
-            add_alert(title, source_ip, destination_ip, attack_type, confidence, reason, top_reason)
-            st.success("Alert added. Go to the Dashboard or Explain Alert page to view it.")
+        submitted = st.form_submit_button("Run Analysis & Add to Dashboard")
+        
+        if submitted and model is not None:
+            # 1. Build the array mapped to the exact 190 features
+            raw_data = np.zeros((1, len(feature_names)))
+            if 'sttl' in feature_names: raw_data[0, feature_names.index('sttl')] = sttl
+            if 'ct_state_ttl' in feature_names: raw_data[0, feature_names.index('ct_state_ttl')] = ct_state_ttl
+            if 'sbytes' in feature_names: raw_data[0, feature_names.index('sbytes')] = sbytes
+            if 'sload' in feature_names: raw_data[0, feature_names.index('sload')] = sload
+            
+            # 2. Scale and Predict
+            scaled_data = scaler.transform(raw_data)
+            probability = model.predict_proba(scaled_data)[0][1]
+            confidence = int(probability * 100)
+            
+            # 3. Generate SHAP Values
+            shap_vals = explainer(scaled_data)
+            
+            # 4. Extract Top Reason dynamically
+            top_feature_idx = np.argmax(np.abs(shap_vals.values[0]))
+            dynamic_top_reason = feature_names[top_feature_idx]
+            
+            attack_type = "Exploit / Suspicious" if confidence > 50 else "Benign"
+            dynamic_reason = f"Model predicts {attack_type} based on flow characteristics."
 
-    st.divider()
-    st.markdown("### How risk is calculated in this simple prototype")
-    st.write("For now, risk is only based on the demo confidence slider:")
-    st.write("- 0-39% = Low")
-    st.write("- 40-69% = Medium")
-    st.write("- 70-84% = High")
-    st.write("- 85-100% = Critical")
-    st.caption("Later, this can be replaced with the real XGBoost model prediction.")
+            add_alert(title, source_ip, destination_ip, attack_type, confidence, dynamic_reason, dynamic_top_reason, shap_vals)
+            st.success(f"Analysis Complete! Confidence: {confidence}%. Go to 'Explain Alert' to view SHAP.")
 
 elif page == "Explain Alert":
     st.subheader("Explain Selected Alert")
-    st.write("This page explains one alert in a simple way. It is a placeholder for future SHAP explanations.")
-
+    
     alert_options = {f"#{a['id']} - {a['title']} ({a['risk']})": a["id"] for a in st.session_state.alerts}
     selected_label = st.selectbox("Select alert", list(alert_options.keys()))
     selected_id = alert_options[selected_label]
-    st.session_state.selected_alert_id = selected_id
     selected_alert = next(a for a in st.session_state.alerts if a["id"] == selected_id)
 
     risk = selected_alert["risk"]
@@ -296,40 +224,24 @@ elif page == "Explain Alert":
     col2.metric("Risk level", risk)
     col3.metric("Status", selected_alert["status"])
 
-    st.markdown(
-        f"<span class='risk-pill' style='background:{colour}'>{risk} risk</span>",
-        unsafe_allow_html=True,
-    )
-
+    st.markdown(f"<span class='risk-pill' style='background:{colour}'>{risk} risk</span>", unsafe_allow_html=True)
     st.markdown("### Plain-English explanation")
     st.write(selected_alert["reason"])
-
-    st.markdown("### Main reason")
+    st.markdown("### Main reason (Highest SHAP driver)")
     st.info(selected_alert["top_reason"])
 
-    st.markdown("### Simple feature importance demo")
-    st.caption("This is not real SHAP yet. It is only a simple visual placeholder ")
-
-    if selected_alert["attack_type"] == "Normal / Benign":
-        importance = pd.DataFrame({
-            "Feature": ["Normal service pattern", "Low connection rate", "Expected packet size", "Known destination", "Short duration"],
-            "Importance": [70, 55, 45, 35, 25],
-        })
+    st.markdown("### Real-Time SHAP Feature Attribution")
+    if selected_alert.get("shap_values") is not None:
+        fig, ax = plt.subplots(figsize=(8, 4))
+        # Render the exact mathematical marginal contribution
+        shap.plots.waterfall(selected_alert["shap_values"][0], show=False)
+        st.pyplot(fig)
     else:
-        importance = pd.DataFrame({
-            "Feature": [selected_alert["top_reason"], "Connection rate", "Packet count", "Destination bytes", "Service/port behaviour"],
-            "Importance": [85, 65, 55, 45, 35],
-        })
-
-    st.bar_chart(importance.set_index("Feature"))
-
-    st.markdown("### Analyst note")
-    st.text_area("Write a note about this alert", placeholder="Example: Check firewall logs and confirm whether this destination is approved.")
+        st.warning("This is a legacy demo alert. Generate a new alert in 'Live Threat Analysis' to see the real SHAP waterfall chart.")
 
 elif page == "Trust & Review":
     st.subheader("Trust & Analyst Review")
-    st.write("This page lets an analyst record a simple decision. It helps show how the dashboard supports human decision-making.")
-
+    
     alert_options = {f"#{a['id']} - {a['title']} ({a['risk']})": a["id"] for a in st.session_state.alerts}
     selected_label = st.selectbox("Select alert to review", list(alert_options.keys()))
     selected_id = alert_options[selected_label]
@@ -344,16 +256,7 @@ elif page == "Trust & Review":
     col2.metric("Uncertainty", f"{int(uncertainty)}%")
     col3.metric("Simple trust score", f"{trust_score}/100")
 
-    st.caption("The trust score is only a simple demo calculation. Later, it can use real confidence, SHAP consistency, data quality, and analyst feedback.")
-
-    decision = st.radio(
-        "Analyst decision",
-        ["Escalate", "Monitor", "Dismiss", "Need more evidence"],
-        horizontal=True,
-    )
-
-    clarity = st.slider("How clear is the explanation?", 1, 5, 3)
-    useful = st.slider("How useful is the dashboard for this alert?", 1, 5, 3)
+    decision = st.radio("Analyst decision", ["Escalate", "Monitor", "Dismiss", "Need more evidence"], horizontal=True)
 
     if st.button("Save analyst decision"):
         update_decision(selected_id, decision)
@@ -363,42 +266,3 @@ elif page == "Trust & Review":
     st.markdown("### Current review log")
     review_df = make_alert_dataframe()[["id", "title", "risk", "confidence", "status", "analyst_decision"]]
     st.dataframe(review_df, use_container_width=True, hide_index=True)
-
-else:
-    st.subheader("About This Prototype")
-
-    st.markdown("### What is included now")
-    st.write("- A simple SOC overview page")
-    st.write("- Manual alert creation")
-    st.write("- Demo risk levels and confidence scores")
-    st.write("- Simple explanation page")
-    st.write("- Placeholder feature importance chart")
-    st.write("- Basic trust and analyst review page")
-
-    st.markdown("### What is not included yet")
-    st.write("- The real trained XGBoost backend")
-    st.write("- Real SHAP values")
-    st.write("- Real UNSW-NB15 dataset processing")
-    st.write("- Login/accounts")
-    st.write("- Database storage")
-    st.write("- Live network data")
-
-    st.markdown("### Where the backend can be added later")
-    st.code(
-        """# Future backend integration idea:
-# model = joblib.load('xgboost_quantum_sec.pkl')
-# scaler = joblib.load('scaler_quantum_sec.pkl')
-# expected_features = joblib.load('features_quantum_sec.pkl')
-#
-# user_input = build_dataframe_from_dashboard_inputs()
-# scaled_input = scaler.transform(user_input)
-# threat_score = model.predict_proba(scaled_input)[0][1]
-# shap_values = explainer.shap_values(scaled_input)""",
-        language="python",
-    )
-
-    st.markdown("### Simple project explanation")
-    st.info(
-        "The dashboard is designed to help a SOC analyst understand AI-generated alerts. "
-        "can be connected later once the interface is approved."
-    )
